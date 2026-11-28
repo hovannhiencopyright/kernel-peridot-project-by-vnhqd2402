@@ -1,4 +1,3 @@
-
 name: Build vnhqd2402 kernel + SUSFS (peridot, ACK 6.1.175 + BakaSU)
 
 # Builds an Android Common Kernel 6.1.175 for POCO F6 / Redmi Turbo 3 (peridot)
@@ -98,8 +97,10 @@ jobs:
             echo "BUILD_DATE=${BUILD_DATE}"
             echo "KERNEL_LOCALVERSION=${LV}"
             echo "BAKASU_COMMIT=${BK}"
-            echo "KBUILD_BUILD_USER=build"
-            echo "KBUILD_BUILD_HOST=localhost"
+            # Shown as (user@host) in /proc/version and Settings > Kernel version.
+            # Does not touch UTS_RELEASE, so module vermagic is unaffected.
+            echo "KBUILD_BUILD_USER=${NAME}"
+            echo "KBUILD_BUILD_HOST=peridot"
           } >> "$GITHUB_ENV"
           echo "Kernel will be named: ${EXPECTED_KERNEL_SUBLEVEL}${LV}"
           echo "BakaSU commit: ${BK}"
