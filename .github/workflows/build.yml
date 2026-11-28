@@ -236,6 +236,7 @@ jobs:
           cd kernel
           mkdir -p out
           cp "$BASE" out/.config
+          : > .scmversion
           # The ACK tree is "dirty" (certs/extract-cert.c, extrawarn, BakaSU wiring), so
           # scripts/setlocalversion would append "+" to the release. An empty .scmversion
           # disables that, so uname -r / vermagic equal the donor kernel exactly.
