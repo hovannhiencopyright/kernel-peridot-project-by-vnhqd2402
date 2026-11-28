@@ -144,7 +144,7 @@ jobs:
             || { echo "::error::branch $BR not found"; git branch -r | head -50; exit 1; }
 
           sublevel() {
-            git show "$1:Makefile" | awk '/^SUBLEVEL =/{print $3; exit}'
+            git show "$1:Makefile" | awk '/^SUBLEVEL =/{print $3}'
           }
 
           INPUT=$(printf '%s' "${ACK_INPUT:-}" | tr -cd '0-9a-f')
