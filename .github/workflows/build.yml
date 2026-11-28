@@ -182,7 +182,10 @@ jobs:
           [ "$VER" = "$EXPECTED_KERNEL_SUBLEVEL" ] \
             || { echo "::error::ACK source is $VER, expected $EXPECTED_KERNEL_SUBLEVEL"; exit 1; }
           echo "ACK_FULL=$FULL" >> "$GITHUB_ENV"
-          # Newer clang: do not turn this warning into an error.
+          # Fix broken stable backport: key_pass undeclared in certs/extract-cert.c
+grep -q '^static BIO \*wb;' certs/extract-cert.c || { echo "::error::extract-cert.c layout differs"; exit 1; }
+sed -i -e '/^static BIO \*wb;/i #ifndef USE_PKCS11_ENGINE' -e '/^static BIO \*wb;/i static const char *key_pass;' -e '/^static BIO \*wb;/i #endif' certs/extract-cert.c
+grep -n -m 10 'key_pass' certs/extract-cert.c
           echo 'KBUILD_CFLAGS += $(call cc-disable-warning, uninitialized-const-pointer)' \
             >> scripts/Makefile.extrawarn
 
