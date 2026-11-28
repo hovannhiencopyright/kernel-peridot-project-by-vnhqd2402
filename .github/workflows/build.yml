@@ -236,6 +236,10 @@ jobs:
           cd kernel
           mkdir -p out
           cp "$BASE" out/.config
+          # The ACK tree is "dirty" (certs/extract-cert.c, extrawarn, BakaSU wiring), so
+          # scripts/setlocalversion would append "+" to the release. An empty .scmversion
+          # disables that, so uname -r / vermagic equal the donor kernel exactly.
+          : > .scmversion
 
           # --- stage config: drop the donor kernel's root/SUSFS/spoof options, add BakaSU
           sed -i -E '/^(# )?CONFIG_(LOCALVERSION|UNAME_OVERRIDE|KSU)(_[A-Za-z0-9_]*)?(=| is not set)/d' out/.config
@@ -252,8 +256,8 @@ jobs:
           make "${MAKE_FLAGS[@]}" olddefconfig
           grep -E '^CONFIG_KSU' out/.config || true
 
-          # Image only (+dtbs for the check); modules come from the ROM's vendor_dlkm.
-          make "${MAKE_FLAGS[@]}" Image dtbs 2>&1 | tee ../build.log | tail -n 40 || true
+          # Image only: DTBs and modules come from the ROM (vendor_boot / vendor_dlkm).
+          make "${MAKE_FLAGS[@]}" Image 2>&1 | tee ../build.log | tail -n 40 || true
           test -f out/arch/arm64/boot/Image || { echo "::error::Image not built, see build.log"; grep -n -m 15 -B3 -A8 -E "error:|Error 1|undefined|No rule|fatal" ../build.log || true; exit 1; }
 
           # --- feature / safety gates ---------------------------------------
@@ -281,9 +285,11 @@ jobs:
 
           KERNEL_RELEASE=$(cat out/include/config/kernel.release)
           EXPECT="${EXPECTED_KERNEL_SUBLEVEL}${KERNEL_LOCALVERSION}"
-          if [ "$KERNEL_RELEASE" != "$EXPECT" ] && [ "$KERNEL_RELEASE" != "${EXPECT}+" ]; then
-            echo "::error::kernel.release '$KERNEL_RELEASE' != '$EXPECT'"; exit 1
+          if [ "$KERNEL_RELEASE" != "$EXPECT" ]; then
+            echo "::error::kernel.release '$KERNEL_RELEASE' != '$EXPECT' (stray '+'? check .scmversion)"; exit 1
           fi
+          grep -aqF "Linux version ${EXPECT} (" out/arch/arm64/boot/Image \
+            || { echo "::error::Image does not contain 'Linux version ${EXPECT} ('"; exit 1; }
           {
             echo "KERNEL_RELEASE=${KERNEL_RELEASE}"
             echo "IMAGE_SHA256=$(sha256sum out/arch/arm64/boot/Image | cut -d' ' -f1)"
