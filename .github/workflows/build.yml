@@ -251,7 +251,7 @@ jobs:
 
           # Image only (+dtbs for the check); modules come from the ROM's vendor_dlkm.
           make "${MAKE_FLAGS[@]}" Image dtbs 2>&1 | tee ../build.log | tail -n 40 || true
-          test -f out/arch/arm64/boot/Image || { echo "::error::Image not built, see build.log"; tail -n 120 ../build.log; exit 1; }
+          test -f out/arch/arm64/boot/Image || { echo "::error::Image not built, see build.log"; grep -n -m 15 -B3 -A8 -E "error:|Error 1|undefined|No rule|fatal" ../build.log || true; exit 1; }
 
           # --- feature / safety gates ---------------------------------------
           grep -q '^CONFIG_KSU=y' out/.config || { echo "::error::CONFIG_KSU not enabled"; exit 1; }
