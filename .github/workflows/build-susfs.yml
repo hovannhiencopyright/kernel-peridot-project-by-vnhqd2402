@@ -1,3 +1,4 @@
+
 name: Build vnhqd2402 kernel + SUSFS (peridot, ACK 6.1.175 + BakaSU)
 
 # Builds an Android Common Kernel 6.1.175 for POCO F6 / Redmi Turbo 3 (peridot)
@@ -244,6 +245,8 @@ jobs:
           fi
           git -c advice.detachedHead=false checkout --detach "$TARGET"
           echo "SUSFS commit: $TARGET"
+          # $GITHUB_ENV only applies to LATER steps; also set it locally for this one (set -u).
+          SUSFS_COMMIT="$TARGET"
           echo "SUSFS_COMMIT=$TARGET" >> "$GITHUB_ENV"
           git log -1 --format='%h %s' HEAD
           cd ..
@@ -307,8 +310,15 @@ jobs:
             echo "# CONFIG_LOCALVERSION_AUTO is not set"
             echo "# CONFIG_WERROR is not set"
             echo "CONFIG_KSU=y"
-            echo "CONFIG_KSU_TRACEPOINT_HOOK=y"
+            # BakaSU hook method is a Kconfig `choice` (TRACEPOINT_HOOK | MANUAL_HOOK | KSU_SUSFS):
+            # SUSFS Inline Hook replaces the tracepoint hook, so do NOT set KSU_TRACEPOINT_HOOK here.
             echo "CONFIG_KSU_SUSFS=y"
+            echo "CONFIG_KSU_SUSFS_SUS_PATH=y"
+            echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y"
+            echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y"
+            echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y"
+            echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y"
+            echo "CONFIG_KSU_SUSFS_SUS_MAP=y"
             echo "CONFIG_KALLSYMS=y"
             echo "CONFIG_KALLSYMS_ALL=y"
           } >> out/.config
@@ -324,8 +334,8 @@ jobs:
 
           # --- feature / safety gates ---------------------------------------
           grep -q '^CONFIG_KSU=y' out/.config || { echo "::error::CONFIG_KSU not enabled"; exit 1; }
-          if ! grep -qE '^CONFIG_KSU_[A-Z_]*HOOK[A-Z_]*=y' out/.config; then
-            echo "::warning::no CONFIG_KSU_*HOOK*=y found; check BakaSU's hook-mode symbol for this commit"
+          if grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config; then
+            echo "::error::TRACEPOINT_HOOK is on together with SUSFS (mutually exclusive hook methods)"; exit 1
           fi
           grep -q '^CONFIG_KALLSYMS_ALL=y' out/.config || { echo "::error::KALLSYMS_ALL not enabled"; exit 1; }
           grep -q '^CONFIG_MODULES=y' out/.config || { echo "::error::MODULES off (SUSFS LKM needs it)"; exit 1; }
