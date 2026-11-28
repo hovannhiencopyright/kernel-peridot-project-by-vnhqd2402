@@ -24,20 +24,26 @@ on:
         description: "BakaSU commit (40 hex chars). Empty = pinned default. Must match the manager app."
         required: false
         default: ""
+      ack_commit:
+        description: "ACK commit (hex). Empty = auto: newest commit of android14-6.1-lts whose Makefile says 6.1.175."
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 env:
-  # --- Android Common Kernel 6.1 LTS. Short hash from the kernel's own version string
-  #     (6.1.175-android14-11-g<ACK_COMMIT>); it is resolved to the full hash after cloning.
+  # --- Android Common Kernel 6.1 LTS. The commit is found automatically: the newest commit on
+  #     ACK_BRANCH whose Makefile says EXPECTED_KERNEL_SUBLEVEL (binary search over first-parent
+  #     history). NOTE: the g<hash> in the donor kernel's version string (a3b9c44908dd) is ACK 6.1.118,
+  #     NOT 6.1.175, so it must not be used as the source commit.
   ACK_REPO_URL: "https://android.googlesource.com/kernel/common"
-  ACK_COMMIT: "a3b9c44908dd"
+  ACK_BRANCH: "android14-6.1-lts"
   EXPECTED_KERNEL_SUBLEVEL: "6.1.175"
 
   # --- BakaSU (pinned default; override with the workflow input)
   BAKASU_REPO_URL: "https://github.com/Baka-SU/BakaSU"
-  BAKASU_COMMIT_DEFAULT: "516d3e87fbc986ccefdde2c2765f1700612441a9"
+  BAKASU_COMMIT_DEFAULT: "4ca505a878d9a3d9584417ef6b7fa443f2e516d5"
 
   # --- Toolchain: Neutron Clang (catalogue tag 30062026) + antman
   NEUTRON_CLANG_URL: "https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/30062026/neutron-clang-30062026.tar.zst"
@@ -116,7 +122,9 @@ jobs:
           done
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
 
-      - name: Clone ACK source and resolve pinned commit
+      - name: Clone ACK source and find the 6.1.175 commit
+        env:
+          ACK_INPUT: ${{ github.event.inputs.ack_commit }}
         run: |
           set -euo pipefail
           rm -rf kernel
@@ -131,9 +139,36 @@ jobs:
           done
           [ "$OK" = true ] || { echo "::error::ACK clone failed"; exit 1; }
           cd kernel
-          FULL=$(git rev-parse --verify --quiet "${ACK_COMMIT}^{commit}") \
-            || { echo "::error::ACK commit ${ACK_COMMIT} not found or ambiguous; put the full 40-char hash in ACK_COMMIT"; exit 1; }
-          echo "ACK full commit: $FULL"
+          BR="origin/${ACK_BRANCH}"
+          git rev-parse --verify --quiet "$BR" >/dev/null \
+            || { echo "::error::branch $BR not found"; git branch -r | head -50; exit 1; }
+
+          sublevel() {
+            git show "$1:Makefile" | awk '/^SUBLEVEL =/{print $3; exit}'
+          }
+
+          INPUT=$(printf '%s' "${ACK_INPUT:-}" | tr -cd '0-9a-f')
+          FULL=""
+          if [ -n "$INPUT" ]; then
+            FULL=$(git rev-parse --verify --quiet "${INPUT}^{commit}") \
+              || { echo "::error::ack_commit ${INPUT} not found or ambiguous"; exit 1; }
+            echo "Using ack_commit input: $FULL"
+          else
+            mapfile -t C < <(git rev-list --first-parent "$BR")
+            N=${#C[@]}
+            echo "first-parent commits on $BR: $N"
+            lo=0; hi=$((N - 1))
+            # newest-first list: SUBLEVEL never increases with index.
+            # find the first index whose SUBLEVEL <= target = newest commit of that release.
+            while [ "$lo" -lt "$hi" ]; do
+              mid=$(( (lo + hi) / 2 ))
+              s=$(sublevel "${C[$mid]}")
+              if [ "$s" -le "${EXPECTED_KERNEL_SUBLEVEL##*.}" ]; then hi=$mid; else lo=$((mid + 1)); fi
+            done
+            FULL=${C[$lo]}
+            echo "Auto-selected: $FULL (SUBLEVEL $(sublevel "$FULL"))"
+          fi
+
           OK=false
           for i in 1 2 3; do
             if git -c advice.detachedHead=false checkout --detach "$FULL"; then OK=true; break; fi
@@ -142,7 +177,8 @@ jobs:
           [ "$OK" = true ] || { echo "::error::ACK checkout failed"; exit 1; }
           test "$(git rev-parse HEAD)" = "$FULL" || { echo "::error::ACK HEAD != resolved commit"; exit 1; }
           VER=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{print v"."p"."s}' Makefile)
-          echo "ACK source version: $VER"
+          echo "ACK source version: $VER  (commit $FULL)"
+          git log -1 --format='%h %s' HEAD
           [ "$VER" = "$EXPECTED_KERNEL_SUBLEVEL" ] \
             || { echo "::error::ACK source is $VER, expected $EXPECTED_KERNEL_SUBLEVEL"; exit 1; }
           echo "ACK_FULL=$FULL" >> "$GITHUB_ENV"
