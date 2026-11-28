@@ -1,0 +1,18 @@
+vnhqd2402 kernel pipeline — NOTICE
+
+This repository's build recipe is derived from
+  https://github.com/sakanamaru/Flavenz-Kernel-SukiSU-Peridot (GPL-2.0)
+(Neutron Clang pins, AnyKernel3 tools, scripts/repack_boot.py).
+
+config/theettam-6.1.175.config is the kernel configuration embedded (IKCONFIG) in the
+Theettam 2.4 peridot 6.1.175 kernel Image (GPL-2.0), used as the build base.
+
+Components used at build time:
+  - Android Common Kernel 6.1 — https://android.googlesource.com/kernel/common (GPL-2.0)
+  - BakaSU (KernelSU fork)    — https://github.com/Baka-SU/BakaSU
+                                (kernel/ directory: GPL-2.0-only; other parts GPL-3.0-or-later)
+  - AnyKernel3 (osm0sis)      — see anykernel/LICENSE.txt
+  - Neutron Clang             — https://github.com/Neutron-Toolchains
+
+The kernel binaries produced are GPL-2.0. The corresponding source is the
+pinned upstream commits listed in .github/workflows/build.yml plus this repository.

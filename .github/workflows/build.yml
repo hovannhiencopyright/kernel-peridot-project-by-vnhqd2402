@@ -1,0 +1,276 @@
+name: Build vnhqd2402 kernel (peridot, ACK 6.1.175 + BakaSU)
+
+# Builds an Android Common Kernel 6.1.175 for POCO F6 / Redmi Turbo 3 (peridot)
+# with BakaSU built in (Tracepoint Syscall Redirect hook) and NO kernel-side SUSFS.
+# SUSFS is expected to be loaded afterwards as a loadable kernel module (LKM).
+#
+# Kernel config = the .config embedded (IKCONFIG) in the Theettam 2.4 peridot
+# 6.1.175-android14-11-ga3b9c44908dd-ab13320413 Image (config/theettam-6.1.175.config),
+# with KernelSU / SUSFS / UNAME_OVERRIDE options removed and BakaSU added.
+# That kernel is known to boot on the owner's device with the ROM's vendor_dlkm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_name:
+        description: "Name used in the zip / artifact file names (letters/digits/dash only)"
+        required: false
+        default: "vnhqd2402"
+      kernel_localversion:
+        description: "CONFIG_LOCALVERSION. Keep the default so vendor modules (vermagic) still load."
+        required: false
+        default: "-android14-11-ga3b9c44908dd-ab13320413"
+      bakasu_commit:
+        description: "BakaSU commit (40 hex chars). Empty = pinned default. Must match the manager app."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # --- Android Common Kernel 6.1 LTS. Short hash from the kernel's own version string
+  #     (6.1.175-android14-11-g<ACK_COMMIT>); it is resolved to the full hash after cloning.
+  ACK_REPO_URL: "https://android.googlesource.com/kernel/common"
+  ACK_COMMIT: "a3b9c44908dd"
+  EXPECTED_KERNEL_SUBLEVEL: "6.1.175"
+
+  # --- BakaSU (pinned default; override with the workflow input)
+  BAKASU_REPO_URL: "https://github.com/Baka-SU/BakaSU"
+  BAKASU_COMMIT_DEFAULT: "516d3e87fbc986ccefdde2c2765f1700612441a9"
+
+  # --- Toolchain: Neutron Clang (catalogue tag 30062026) + antman
+  NEUTRON_CLANG_URL: "https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/30062026/neutron-clang-30062026.tar.zst"
+  NEUTRON_CLANG_SHA256: "b473a420d693a4e3bc71b56ec4283c0e3738f87d6ac37fa202bb0be5e0a07521"
+  NEUTRON_ANTMAN_URL: "https://raw.githubusercontent.com/Neutron-Toolchains/antman/0b32c45e3ad83a953b4bc3fd2feb4ad3cc87c1e8/antman"
+  NEUTRON_ANTMAN_SHA256: "deef2dcf11568403c712432ecb7678ef62c3244054ccfee8510ef94a8a8fb04d"
+
+jobs:
+  build:
+    name: Build kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Compute names and version string
+        env:
+          KERNEL_NAME_INPUT: ${{ github.event.inputs.kernel_name }}
+          KERNEL_LV_INPUT: ${{ github.event.inputs.kernel_localversion }}
+          BAKASU_INPUT: ${{ github.event.inputs.bakasu_commit }}
+        run: |
+          set -euo pipefail
+          NAME=$(printf '%s' "${KERNEL_NAME_INPUT:-vnhqd2402}" | tr -cd 'A-Za-z0-9-')
+          [ -n "$NAME" ] || NAME=vnhqd2402
+          LV=$(printf '%s' "${KERNEL_LV_INPUT:-}" | tr -cd 'A-Za-z0-9._+-')
+          [ -n "$LV" ] || LV="-android14-11-ga3b9c44908dd-ab13320413"
+          case "$LV" in -*) ;; *) LV="-$LV" ;; esac
+          BK=$(printf '%s' "${BAKASU_INPUT:-}" | tr -cd '0-9a-f')
+          if [ "${#BK}" != 40 ]; then BK="$BAKASU_COMMIT_DEFAULT"; fi
+          BUILD_DATE=$(date -u +%Y%m%d)
+          {
+            echo "KERNEL_NAME=${NAME}"
+            echo "BUILD_DATE=${BUILD_DATE}"
+            echo "KERNEL_LOCALVERSION=${LV}"
+            echo "BAKASU_COMMIT=${BK}"
+            echo "KBUILD_BUILD_USER=build"
+            echo "KBUILD_BUILD_HOST=localhost"
+          } >> "$GITHUB_ENV"
+          echo "Kernel will be named: ${EXPECTED_KERNEL_SUBLEVEL}${LV}"
+          echo "BakaSU commit: ${BK}"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev \
+            python3 python3-pip cpio pahole \
+            lz4 zstd libzstd-dev curl git zip unzip patch \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu gnupg
+
+      - name: Setup Neutron Clang (sha256-pinned)
+        run: |
+          set -euo pipefail
+          TARBALL=neutron-clang.tar.zst
+          rm -rf "$HOME/clang"; mkdir -p "$HOME/clang"; cd "$HOME/clang"
+          curl -fsSL --retry 3 --retry-delay 10 -o "$TARBALL" "$NEUTRON_CLANG_URL"
+          printf '%s  %s\n' "$NEUTRON_CLANG_SHA256" "$TARBALL" | sha256sum -c -
+          tar -I zstd -xf "$TARBALL"
+          rm -f "$TARBALL"
+          curl -fsSL --retry 3 --retry-delay 10 -o antman "$NEUTRON_ANTMAN_URL"
+          printf '%s  antman\n' "$NEUTRON_ANTMAN_SHA256" | sha256sum -c -
+          chmod +x antman
+          for i in 1 2 3 4; do
+            ./antman --patch=glibc && break
+            [ "$i" = 4 ] && { echo "::error::antman failed 4 times"; exit 1; }
+            echo "antman attempt $i failed; retrying in $((i*20))s"; sleep $((i*20))
+          done
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Clone ACK source and resolve pinned commit
+        run: |
+          set -euo pipefail
+          rm -rf kernel
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 300
+          OK=false
+          for i in 1 2 3; do
+            echo "ACK clone attempt $i/3"
+            if git clone --filter=blob:none --no-checkout "$ACK_REPO_URL" kernel; then OK=true; break; fi
+            rm -rf kernel
+            [ "$i" = 3 ] || sleep $((i * 30))
+          done
+          [ "$OK" = true ] || { echo "::error::ACK clone failed"; exit 1; }
+          cd kernel
+          FULL=$(git rev-parse --verify --quiet "${ACK_COMMIT}^{commit}") \
+            || { echo "::error::ACK commit ${ACK_COMMIT} not found or ambiguous; put the full 40-char hash in ACK_COMMIT"; exit 1; }
+          echo "ACK full commit: $FULL"
+          OK=false
+          for i in 1 2 3; do
+            if git -c advice.detachedHead=false checkout --detach "$FULL"; then OK=true; break; fi
+            sleep $((i * 15))
+          done
+          [ "$OK" = true ] || { echo "::error::ACK checkout failed"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$FULL" || { echo "::error::ACK HEAD != resolved commit"; exit 1; }
+          VER=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{print v"."p"."s}' Makefile)
+          echo "ACK source version: $VER"
+          [ "$VER" = "$EXPECTED_KERNEL_SUBLEVEL" ] \
+            || { echo "::error::ACK source is $VER, expected $EXPECTED_KERNEL_SUBLEVEL"; exit 1; }
+          echo "ACK_FULL=$FULL" >> "$GITHUB_ENV"
+          # Newer clang: do not turn this warning into an error.
+          echo 'KBUILD_CFLAGS += $(call cc-disable-warning, uninitialized-const-pointer)' \
+            >> scripts/Makefile.extrawarn
+
+      - name: Integrate BakaSU (pinned commit, tracepoint hook)
+        run: |
+          set -euo pipefail
+          # Same wiring that BakaSU's kernel/setup.sh performs, but done
+          # deterministically at a pinned commit (setup.sh runs `git pull`,
+          # which fails on a detached HEAD).
+          git clone "$BAKASU_REPO_URL" kernel/KernelSU
+          git -C kernel/KernelSU -c advice.detachedHead=false checkout --detach "$BAKASU_COMMIT"
+          test "$(git -C kernel/KernelSU rev-parse HEAD)" = "$BAKASU_COMMIT" \
+            || { echo "::error::BakaSU HEAD != pinned commit"; exit 1; }
+          test -f kernel/KernelSU/kernel/Kconfig || { echo "::error::BakaSU kernel/Kconfig missing (repo layout changed?)"; exit 1; }
+          cd kernel/drivers
+          ln -sfn ../KernelSU/kernel kernelsu
+          test -f kernelsu/Kconfig || { echo "::error::drivers/kernelsu symlink broken"; exit 1; }
+          grep -q 'kernelsu' Makefile \
+            || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> Makefile
+          grep -q 'drivers/kernelsu/Kconfig' Kconfig \
+            || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' Kconfig
+          grep -q 'drivers/kernelsu/Kconfig' Kconfig || { echo "::error::Kconfig not patched"; exit 1; }
+          grep -q 'kernelsu' Makefile || { echo "::error::Makefile not patched"; exit 1; }
+          echo "BakaSU ready: ${BAKASU_COMMIT}"
+
+      - name: Build kernel
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/clang/bin:$PATH"
+          CLANG_BIN=$HOME/clang/bin
+          MAKE_FLAGS=(
+            -j$(nproc)
+            O=out
+            ARCH=arm64
+            CC=clang
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            LD=$CLANG_BIN/ld.lld
+            AR=$CLANG_BIN/llvm-ar
+            NM=$CLANG_BIN/llvm-nm
+            OBJCOPY=$CLANG_BIN/llvm-objcopy
+            OBJDUMP=$CLANG_BIN/llvm-objdump
+            STRIP=$CLANG_BIN/llvm-strip
+            KCFLAGS="-Wno-default-const-init-var-unsafe -Wno-error -Wno-implicit-fallthrough -march=armv9.2-a+crypto+dotprod"
+          )
+          BASE="$GITHUB_WORKSPACE/config/theettam-6.1.175.config"
+          test -f "$BASE"
+          cd kernel
+          mkdir -p out
+          cp "$BASE" out/.config
+
+          # --- stage config: drop the donor kernel's root/SUSFS/spoof options, add BakaSU
+          sed -i -E '/^(# )?CONFIG_(LOCALVERSION|UNAME_OVERRIDE|KSU)(_[A-Za-z0-9_]*)?(=| is not set)/d' out/.config
+          {
+            echo "# --- vnhqd2402 additions ---"
+            printf 'CONFIG_LOCALVERSION="%s"\n' "$KERNEL_LOCALVERSION"
+            echo "# CONFIG_LOCALVERSION_AUTO is not set"
+            echo "# CONFIG_WERROR is not set"
+            echo "CONFIG_KSU=y"
+            echo "CONFIG_KSU_TRACEPOINT_HOOK=y"
+            echo "CONFIG_KALLSYMS=y"
+            echo "CONFIG_KALLSYMS_ALL=y"
+          } >> out/.config
+          make "${MAKE_FLAGS[@]}" olddefconfig
+          grep -E '^CONFIG_KSU' out/.config || true
+
+          # Image only (+dtbs for the check); modules come from the ROM's vendor_dlkm.
+          make "${MAKE_FLAGS[@]}" Image dtbs 2>&1 | tee ../build.log | tail -n 40 || true
+          test -f out/arch/arm64/boot/Image || { echo "::error::Image not built, see build.log"; tail -n 120 ../build.log; exit 1; }
+
+          # --- feature / safety gates ---------------------------------------
+          grep -q '^CONFIG_KSU=y' out/.config || { echo "::error::CONFIG_KSU not enabled"; exit 1; }
+          if ! grep -qE '^CONFIG_KSU_[A-Z_]*HOOK[A-Z_]*=y' out/.config; then
+            echo "::warning::no CONFIG_KSU_*HOOK*=y found; check BakaSU's hook-mode symbol for this commit"
+          fi
+          grep -q '^CONFIG_KALLSYMS_ALL=y' out/.config || { echo "::error::KALLSYMS_ALL not enabled"; exit 1; }
+          grep -q '^CONFIG_MODULES=y' out/.config || { echo "::error::MODULES off (SUSFS LKM needs it)"; exit 1; }
+          grep -q '^CONFIG_KPROBES=y' out/.config || echo "::warning::KPROBES off; the SUSFS LKM may need it"
+          if grep -q '^CONFIG_KSU_SUSFS=y' out/.config; then
+            echo "::error::kernel-side SUSFS must be off (SUSFS comes as an LKM)"; exit 1
+          fi
+          if grep -q '^CONFIG_UNAME_OVERRIDE' out/.config; then echo "::error::UNAME_OVERRIDE present"; exit 1; fi
+          # These change task_struct/cgroup layout -> break vendor module kABI -> bootloop.
+          if grep -q '^CONFIG_CFS_BANDWIDTH=y' out/.config; then echo "::error::CFS_BANDWIDTH on (bootloop)"; exit 1; fi
+          if grep -q '^CONFIG_CGROUP_PIDS=y' out/.config; then echo "::error::CGROUP_PIDS on (bootloop)"; exit 1; fi
+          # ABI-relevant options must be identical to the known-good donor config.
+          state() { grep -m1 "^CONFIG_$2=" "$1" || echo "unset"; }
+          for S in SMP PREEMPT MODULE_UNLOAD MODVERSIONS CFI_CLANG SHADOW_CALL_STACK LTO_NONE LTO_CLANG_THIN LTO_CLANG_FULL PAGE_SIZE_4KB; do
+            A=$(state "$BASE" "$S"); B=$(state out/.config "$S")
+            [ "$A" = "$B" ] || { echo "::error::config drift on $S: donor='$A' now='$B'"; exit 1; }
+          done
+          grep -qi 'ksu' out/System.map || { echo "::error::no ksu symbols in System.map; BakaSU not linked"; exit 1; }
+
+          KERNEL_RELEASE=$(cat out/include/config/kernel.release)
+          EXPECT="${EXPECTED_KERNEL_SUBLEVEL}${KERNEL_LOCALVERSION}"
+          if [ "$KERNEL_RELEASE" != "$EXPECT" ] && [ "$KERNEL_RELEASE" != "${EXPECT}+" ]; then
+            echo "::error::kernel.release '$KERNEL_RELEASE' != '$EXPECT'"; exit 1
+          fi
+          {
+            echo "KERNEL_RELEASE=${KERNEL_RELEASE}"
+            echo "IMAGE_SHA256=$(sha256sum out/arch/arm64/boot/Image | cut -d' ' -f1)"
+          } >> "$GITHUB_ENV"
+          echo "Built: ${KERNEL_RELEASE}"
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          ZIPNAME="${KERNEL_NAME}-peridot-ACK-${EXPECTED_KERNEL_SUBLEVEL}-BakaSU-${BUILD_DATE}.zip"
+          mkdir -p dist
+          cp kernel/out/arch/arm64/boot/Image anykernel/Image
+          cp LICENSE anykernel/LICENSE
+          bash -n anykernel/anykernel.sh
+          ( cd anykernel && zip -r9 "../dist/${ZIPNAME}" . -x "*.git*" > /dev/null )
+          cp kernel/out/arch/arm64/boot/Image "dist/Image"
+          cp kernel/out/.config "dist/config-${KERNEL_RELEASE}"
+          cp build.log dist/build.log
+          ( cd dist && sha256sum * > SHA256SUMS )
+          ls -lh dist
+          echo "ZIPNAME=${ZIPNAME}" >> "$GITHUB_ENV"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ env.KERNEL_NAME }}-peridot-${{ env.BUILD_DATE }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
